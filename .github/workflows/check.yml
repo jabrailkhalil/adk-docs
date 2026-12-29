@@ -1,0 +1,32 @@
+name: Compare base and pull requests
+on:
+  push:
+    branches: [verify/dec29-adk-docs]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: main
+            sha: 3debe3fbc169364df41766db693d1d5ad675e10c
+          - label: merge-2328
+            sha: 3eb535e90716a158cc4c6a3f4c401103be8f3bd1
+          - label: merge-2504
+            sha: c5b64cd6977de2b4fd24f229ceaf25c797e5bb9a
+    name: ${{ matrix.label }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          repository: google/adk-docs
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "${{ matrix.sha }}"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: 3.x
+      - run: pip install -r requirements.txt
+      - run: mkdocs build --strict
