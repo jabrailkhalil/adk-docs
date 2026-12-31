@@ -1,32 +1,96 @@
-name: Compare base and pull requests
+name: Check documentation against the December 31 main tree
 on:
   push:
-    branches: [verify/dec29-adk-docs]
+    branches: [verify/adk-docs-dec31]
 permissions:
   contents: read
 jobs:
   verify:
+    if: github.repository == 'jabrailkhalil/adk-docs'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
           - label: main
-            sha: 3debe3fbc169364df41766db693d1d5ad675e10c
+            sha: dfe55a07cf7e73ecfbfe6e181ec4ed9d1ba321b8
+          - label: merge-2859
+            sha: 764545ce6661de52eb13a5e6db41d5139325248c
+            base: dfe55a07cf7e73ecfbfe6e181ec4ed9d1ba321b8
           - label: merge-2328
-            sha: 3eb535e90716a158cc4c6a3f4c401103be8f3bd1
+            sha: e1e0e5f849e2ac9daca0cbfbd9116977cd7f2aac
+            base: 3debe3fbc169364df41766db693d1d5ad675e10c
           - label: merge-2504
-            sha: c5b64cd6977de2b4fd24f229ceaf25c797e5bb9a
+            sha: 71f1ef299124030945a134d2f45fe03f28bd2028
+            base: 3debe3fbc169364df41766db693d1d5ad675e10c
     name: ${{ matrix.label }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
           repository: google/adk-docs
-          ref: ${{ matrix.sha }}
+          ref: dfe55a07cf7e73ecfbfe6e181ec4ed9d1ba321b8
+          fetch-depth: 4
           persist-credentials: false
-      - run: test "$(git rev-parse HEAD)" = "${{ matrix.sha }}"
+      - name: Apply only the proposed change to main
+        if: matrix.label != 'main'
+        env:
+          SHA: ${{ matrix.sha }}
+          BASE: ${{ matrix.base }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = dfe55a07cf7e73ecfbfe6e181ec4ed9d1ba321b8
+          git fetch --no-tags --depth=1 https://github.com/jabrailkhalil/adk-docs.git "$SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$SHA"
+          git merge-base --is-ancestor "$BASE" HEAD
+          git diff --name-status "$BASE" "$SHA"
+          git diff --binary "$BASE" "$SHA" | git apply --index
+          git diff --cached --check
+          git write-tree
+          case "${{ matrix.label }}" in
+            merge-2859)
+              test "$(git write-tree)" = "$(git rev-parse "$SHA^{tree}")"
+              ;;
+            merge-2328)
+              test "$(git diff --cached --name-only)" = docs/runtime/api-server.md
+              test "$(git rev-parse :docs/runtime/api-server.md)" = 8bb01205bd6ab13e5484bc3d91bd9331322e42e0
+              ;;
+            merge-2504)
+              test "$(git diff --cached --name-only)" = docs/deploy/agent-runtime/deploy.md
+              test "$(git rev-parse :docs/deploy/agent-runtime/deploy.md)" = a78b5be1df7847cbbdce6ae8b914a9583db79e6d
+              ;;
+          esac
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: 3.x
       - run: pip install -r requirements.txt
       - run: mkdocs build --strict
+      - name: Check the rendered example
+        env:
+          CASE: ${{ matrix.label }}
+        run: |
+          python - <<'PY'
+          import html, os, re
+          from pathlib import Path
+          def rendered(url):
+              source = Path("site", url, "index.html").read_text()
+              return html.unescape(re.sub("<[^>]+>", "", source))
+          case = os.environ["CASE"]
+          if case == "merge-2859":
+              src = Path("site/community/index.html").read_text()
+              assert src.count('href="https://jabrailkhalil.github.io/adk-trace-lab/"') == 1
+              assert "ADK Go Trace Lab" in src
+              assert "../assets/community-adk-go-trace-lab.png" in src
+              fn = "assets/community-adk-go-trace-lab.png"
+              assert Path("site", fn).read_bytes() == Path("docs", fn).read_bytes()
+          if case == "merge-2328":
+              text = rendered("runtime/api-server")
+              assert "--session_service_uri=memory://" in text
+              assert "--session_service_uri=sqlite:///sessions.db" in text
+              assert "sqlite:///:memory:" in text
+          if case == "merge-2504":
+              text = rendered("deploy/agent-runtime/deploy")
+              assert "--env=NUM_WORKERS=2" in text and "--default_env" in text
+              assert "https://example.com/?a=1,b=2" in text and "--env=OPTIONAL_SETTING=" in text
+          print(case, "OK")
+          PY
